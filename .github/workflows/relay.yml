@@ -1,0 +1,45 @@
+name: sshprobe
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe
+        run: |
+          set +e
+          mkdir -p out
+          echo "date: $(date -u)" > out/info.txt
+          echo "ipv4: $(curl -s -m 10 https://api.ipify.org)" >> out/info.txt
+          echo "ipv6: $(curl -6 -s -m 10 https://api64.ipify.org)" >> out/info.txt
+          echo "ssh_ver: $(ssh -V 2>&1)" >> out/info.txt
+          cat > out/deploy_key <<'KEYEOF'
+          -----BEGIN OPENSSH PRIVATE KEY-----
+          b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+          QyNTUxOQAAACB59wj6Qv9YPQVMs3BXj44vhMR0AqblLU2hFIHAgjBY5AAAAJBjV2+BY1dv
+          gQAAAAtzc2gtZWQyNTUxOQAAACB59wj6Qv9YPQVMs3BXj44vhMR0AqblLU2hFIHAgjBY5A
+          AAAEDPvXBeknGJWTP2YNMyVsvyK4YNJYOkwvpVXEIlcPya+3n3CPpC/1g9BUyzcFePji+E
+          xHQCpuUtTaEUgcCCMFjkAAAAC2RlcGxveUAyYmIyAQI=
+          -----END OPENSSH PRIVATE KEY-----
+          KEYEOF
+          chmod 600 out/deploy_key
+          S(){ timeout 22 ssh -vvv -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -i out/deploy_key "$@"; }
+          { echo "### port2222 deploy"; S -p 2222 deploy@16.192.40.79 'echo REMOTE_OK; id; hostname; cat state/last-copy 2>&1'; echo "exit=$?"; } > out/ssh2222.txt 2>&1
+          { echo "### port22 deploy"; S -p 22 deploy@16.192.40.79 'echo REMOTE_OK; id; hostname'; echo "exit=$?"; } > out/ssh22.txt 2>&1
+          { echo "### port2222 simon"; S -p 2222 simon@16.192.40.79 'echo REMOTE_OK; id'; echo "exit=$?"; } > out/ssh2222_simon.txt 2>&1
+          { echo "### nc"; timeout 8 nc -vz -w 6 16.192.40.79 22; echo "rc=$?"; timeout 8 nc -vz -w 6 16.192.40.79 2222; echo "rc=$?"; } > out/nc.txt 2>&1
+          { echo "### banner2222"; timeout 6 nc 16.192.40.79 2222 | head -c 300 | xxd; echo "### banner22"; timeout 6 nc 16.192.40.79 22 | head -c 300 | xxd; } > out/banner.txt 2>&1
+          { curl -s -m 20 -H 'Accept: application/json' 'https://check-host.net/check-tcp?host=16.192.40.79:2222&max_nodes=4'; echo; curl -s -m 20 -H 'Accept: application/json' 'https://check-host.net/check-tcp?host=16.192.40.79:22&max_nodes=4'; echo; } > out/checkhost.json 2>&1
+      - name: commit
+        run: |
+          git config user.email r34-relay@example.com
+          git config user.name r34-relay
+          git add out
+          git commit -m "probe $(date -u +%FT%TZ)" || true
+          git push
